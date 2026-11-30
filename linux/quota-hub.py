@@ -774,6 +774,7 @@ def get_hud_sections(quota):
                 "detail": b.get("detail", ""),
                 "provider": prov,
                 "accent": accent,
+                "ai_credits": b.get("ai_credits"),
             })
     return order
 
@@ -2972,9 +2973,23 @@ class QuotaHubAppLinux:
         hub_r = 3.5
         canvas.create_oval(cx - hub_r, cy - hub_r, cx + hub_r, cy + hub_r, fill="#26262B", outline=col, width=1.3)
 
-        # Bottom-center percentage readout
-        pct_text = "--%" if is_outdated else f"{pct}%"
-        canvas.create_text(cx, cy + 16, text=pct_text, font=("Monospace", 9, "bold"), fill=col if is_outdated else "#FFFFFF")
+        # Bottom-center percentage readout (or centered AI Credits pill badge when quota is 0%)
+        ai_credits = item.get("ai_credits") or 0
+        if not is_outdated and pct == 0 and ai_credits > 0:
+            cr_text = f"{int(ai_credits):,}".replace(",", " ") + " CR"
+            badge_bg = item.get("accent") or "#8FBCFF"
+            pill_h = 18
+            pill_w = max(56, len(cr_text) * 7 + 12)
+            r = pill_h / 2
+            x0, y0 = cx - pill_w / 2, cy - pill_h / 2
+            x1, y1 = cx + pill_w / 2, cy + pill_h / 2
+            canvas.create_oval(x0, y0, x0 + pill_h, y1, fill=badge_bg, outline="")
+            canvas.create_oval(x1 - pill_h, y0, x1, y1, fill=badge_bg, outline="")
+            canvas.create_rectangle(x0 + r, y0, x1 - r, y1, fill=badge_bg, outline="")
+            canvas.create_text(cx, cy, text=cr_text, font=("Sans", 8, "bold"), fill="#111113")
+        else:
+            pct_text = "--%" if is_outdated else f"{pct}%"
+            canvas.create_text(cx, cy + 16, text=pct_text, font=("Monospace", 9, "bold"), fill=col if is_outdated else "#FFFFFF")
 
         # Model name and reset countdown underneath
         canvas.create_text(cx, cy + 36, text=item.get("model", ""), font=("Sans", 8, "bold"), fill="#D0D5DD")

@@ -2588,16 +2588,35 @@ function Render-HUD ($data) {
             $hub.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
             $dialGrid.Children.Add($hub) | Out-Null
 
-            # Center Percentage Text (sits in the gap at the bottom of the arc)
-            $tbPct = New-Object System.Windows.Controls.TextBlock
-            $tbPct.Text = if ($isOutdated) { "--%" } else { "$pct%" }
-            $tbPct.Foreground = if ($isOutdated) { $statusBrush } else { [System.Windows.Media.Brushes]::White }
-            $tbPct.FontSize = if ($pct -ge 100) { 10.5 } else { 11 }
-            $tbPct.FontWeight = [System.Windows.FontWeights]::Bold
-            $tbPct.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
-            $tbPct.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
-            $tbPct.Margin = New-Object System.Windows.Thickness(0, 56, 0, 0)
-            $dialGrid.Children.Add($tbPct) | Out-Null
+            # Center Percentage Text (or centered AI Credits pill badge if quota is 0% and credits available)
+            $aiCr = if ($b.PSObject.Properties['ai_credits'] -and $b.ai_credits) { [int]$b.ai_credits } else { 0 }
+            if (-not $isOutdated -and $pct -eq 0 -and $aiCr -gt 0) {
+                $crFormatted = $aiCr.ToString("#,0", [System.Globalization.CultureInfo]::InvariantCulture).Replace(",", " ")
+                $crBadge = New-Object System.Windows.Controls.Border
+                $crBadge.Background = (Convert-HexToBrush $accentHex)
+                $crBadge.CornerRadius = New-Object System.Windows.CornerRadius(10)
+                $crBadge.Padding = New-Object System.Windows.Thickness(7, 2, 7, 2)
+                $crBadge.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
+                $crBadge.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
+                $crBadge.Margin = New-Object System.Windows.Thickness(0, ($cy - 10), 0, 0)
+                $tbCr = New-Object System.Windows.Controls.TextBlock
+                $tbCr.Text = "$crFormatted CR"
+                $tbCr.Foreground = (New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(0x11, 0x11, 0x13)))
+                $tbCr.FontSize = if ($aiCr -ge 100000) { 9.5 } else { 10.5 }
+                $tbCr.FontWeight = [System.Windows.FontWeights]::Bold
+                $crBadge.Child = $tbCr
+                $dialGrid.Children.Add($crBadge) | Out-Null
+            } else {
+                $tbPct = New-Object System.Windows.Controls.TextBlock
+                $tbPct.Text = if ($isOutdated) { "--%" } else { "$pct%" }
+                $tbPct.Foreground = if ($isOutdated) { $statusBrush } else { [System.Windows.Media.Brushes]::White }
+                $tbPct.FontSize = if ($pct -ge 100) { 10.5 } else { 11 }
+                $tbPct.FontWeight = [System.Windows.FontWeights]::Bold
+                $tbPct.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
+                $tbPct.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
+                $tbPct.Margin = New-Object System.Windows.Thickness(0, 56, 0, 0)
+                $dialGrid.Children.Add($tbPct) | Out-Null
+            }
 
             $dialStack.Children.Add($dialGrid) | Out-Null
             

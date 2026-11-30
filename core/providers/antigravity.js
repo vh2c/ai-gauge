@@ -452,6 +452,16 @@ class AntigravityProvider {
     const userStatus = userData.userStatus || {};
     const planInfo = userStatus.planStatus?.planInfo || {};
 
+    const rawCredits = Array.isArray(userStatus.userTier?.availableCredits)
+      ? userStatus.userTier.availableCredits
+      : [];
+    const aiCreditEntry =
+      rawCredits.find(c => c.creditType === 'GOOGLE_ONE_AI') || rawCredits[0] || null;
+    const parsedCredits = aiCreditEntry ? parseInt(aiCreditEntry.creditAmount, 10) : 0;
+    const minCreditForUsage = aiCreditEntry ? parseInt(aiCreditEntry.minimumCreditAmountForUsage, 10) || 0 : 0;
+    const aiCredits = Number.isFinite(parsedCredits) && parsedCredits > 0 ? parsedCredits : 0;
+    const hasUsableCredits = aiCredits > 0 && aiCredits >= minCreditForUsage;
+
     const groups = [];
     const qPayload = quotaData.response || quotaData;
     const rawGroups = qPayload.groups || [];
@@ -465,14 +475,22 @@ class AntigravityProvider {
       for (const b of (g.buckets || [])) {
         const pct = Math.round((b.remainingFraction ?? 1) * 100);
         const timeStr = formatTimeRemaining(b.resetTime, b.remainingFraction);
-        gItem.buckets.push({
+        const bucket = {
           id: b.bucketId || '',
           name: b.displayName || 'Limit',
           remaining_pct: pct,
           reset_in: timeStr,
           reset_time: b.resetTime || null,
           detail: timeStr ? `Resets in ${timeStr}` : ''
-        });
+        };
+        if (pct === 0 && hasUsableCredits) {
+          bucket.ai_credits = aiCredits;
+          const formattedCredits = aiCredits.toLocaleString('en-US');
+          bucket.detail = timeStr
+            ? `AI Credits: ${formattedCredits} available · Resets in ${timeStr}`
+            : `AI Credits: ${formattedCredits} available`;
+        }
+        gItem.buckets.push(bucket);
       }
       if (gItem.buckets.length > 0) groups.push(gItem);
     }
@@ -482,6 +500,7 @@ class AntigravityProvider {
       account: userStatus.email || 'Antigravity Account',
       plan: planInfo.planName || 'Pro',
       mode: mode,
+      ai_credits: aiCredits > 0 ? aiCredits : undefined,
       groups: groups
     };
   }

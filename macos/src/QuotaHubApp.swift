@@ -8,6 +8,7 @@ struct Bucket: Codable {
     let remaining_pct: Int
     let reset_in: String?
     let detail: String?
+    let ai_credits: Int?
 }
 
 struct ProviderActivity: Codable, Equatable {
@@ -163,6 +164,7 @@ struct GaugeItem {
     let detail: String?
     let provider: String?
     let sectionTag: String
+    var aiCredits: Int? = nil
 }
 
 struct ProviderConfig: Codable {
@@ -421,7 +423,8 @@ extension QuotaData {
                         resetIn: b.reset_in,
                         detail: b.detail,
                         provider: g.provider,
-                        sectionTag: "ANTIGRAVITY"
+                        sectionTag: "ANTIGRAVITY",
+                        aiCredits: b.ai_credits
                     ))
                 }
             }
@@ -1297,14 +1300,41 @@ class TachometerGaugeView: NSView {
             context: context
         )
         
-        // 7. Porcentagem no Centro Inferior
-        let pctStr = (isOutdated ? "--%" : "\(item.percentage)%") as NSString
-        let pctAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .bold),
-            .foregroundColor: isOutdated ? colorYellow : NSColor.white
-        ]
-        let pctSize = pctStr.size(withAttributes: pctAttrs)
-        pctStr.draw(at: CGPoint(x: cx - pctSize.width / 2.0, y: cy - 23.0), withAttributes: pctAttrs)
+        // 7. Porcentagem no Centro Inferior (ou badge de AI Credits no centro se saldo for 0%)
+        let showAiCredits = (!isOutdated && item.percentage == 0 && (item.aiCredits ?? 0) > 0)
+        if showAiCredits, let credits = item.aiCredits {
+            let nf = NumberFormatter()
+            nf.numberStyle = .decimal
+            nf.groupingSeparator = " "
+            let formattedNum = nf.string(from: NSNumber(value: credits)) ?? "\(credits)"
+            let badgeText = "\(formattedNum) CR" as NSString
+            let badgeFontSize: CGFloat = (credits >= 100000) ? 9.5 : 11.0
+            let badgeAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: badgeFontSize, weight: .bold),
+                .foregroundColor: NSColor(srgbRed: 0x11/255.0, green: 0x11/255.0, blue: 0x13/255.0, alpha: 1.0)
+            ]
+            let textSize = badgeText.size(withAttributes: badgeAttrs)
+            let padX: CGFloat = 7.0
+            let padY: CGFloat = 3.0
+            let pillW = textSize.width + padX * 2.0
+            let pillH = textSize.height + padY * 2.0
+            let pillRect = NSRect(x: cx - pillW / 2.0, y: cy - pillH / 2.0, width: pillW, height: pillH)
+            let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: pillH / 2.0, yRadius: pillH / 2.0)
+            colorHealthy.setFill()
+            pillPath.fill()
+            badgeText.draw(
+                at: CGPoint(x: cx - textSize.width / 2.0, y: cy - textSize.height / 2.0),
+                withAttributes: badgeAttrs
+            )
+        } else {
+            let pctStr = (isOutdated ? "--%" : "\(item.percentage)%") as NSString
+            let pctAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .bold),
+                .foregroundColor: isOutdated ? colorYellow : NSColor.white
+            ]
+            let pctSize = pctStr.size(withAttributes: pctAttrs)
+            pctStr.draw(at: CGPoint(x: cx - pctSize.width / 2.0, y: cy - 23.0), withAttributes: pctAttrs)
+        }
         
         // 8. Nome do Modelo e Reset Inferior
         let modelStr = item.modelName as NSString
@@ -3637,7 +3667,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                 let sessionLine = quota.cardSessionLine(for: g)
                 let extraH: CGFloat = descH + ((sessionLine != nil) ? 18 : 0)
 
-                let cardHeight = 44 + extraH + CGFloat(g.buckets.count * 44 + 6)
+                let creditsExtraH: CGFloat = CGFloat(g.buckets.filter { $0.remaining_pct == 0 && ($0.ai_credits ?? 0) > 0 }.count * 18)
+                let cardHeight = 44 + extraH + creditsExtraH + CGFloat(g.buckets.count * 44 + 6)
                 let cardView = FlippedBox(frame: NSRect(x: 16, y: y, width: windowWidth - 32, height: cardHeight))
                 cardView.boxType = .custom
                 cardView.fillColor = colorField1F
@@ -3838,7 +3869,19 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                         cardView.addSubview(barFill)
                     }
                     
-                    cardY += 38
+                    if !isOutdated && b.remaining_pct == 0, let credits = b.ai_credits, credits > 0 {
+                        let nf = NumberFormatter()
+                        nf.numberStyle = .decimal
+                        let formatted = nf.string(from: NSNumber(value: credits)) ?? "\(credits)"
+                        let creditsLabel = NSTextField(labelWithString: "AI Credits: \(formatted) available")
+                        creditsLabel.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+                        creditsLabel.textColor = NSColor(srgbRed: 0x67/255.0, green: 0xE8/255.0, blue: 0xF9/255.0, alpha: 1.0)
+                        creditsLabel.frame = NSRect(x: 14, y: cardY + 32, width: cardView.frame.width - 28, height: 14)
+                        cardView.addSubview(creditsLabel)
+                        cardY += 54
+                    } else {
+                        cardY += 38
+                    }
                 }
                 
                 y += cardHeight + 14
