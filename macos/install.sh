@@ -63,7 +63,7 @@ echo "  [2] 🟣 Claude (Pro/Code): $([ "$HAS_CLAUDE" = true ] && echo "✓ Sess
 echo "  [3] 🟢 ChatGPT (Desktop): $([ "$HAS_CHATGPT" = true ] && echo "✓ Desktop Session / Codex detected" || echo "○ Not detected (optional)")"
 echo "  [4] 🔮 Cursor (IDE):      $([ "$HAS_CURSOR" = true ] && echo "✓ Detected on this Mac" || echo "○ Not detected (optional)")"
 echo "  [5] 🔴 Copilot (VS Code): $([ "$HAS_COPILOT" = true ] && echo "✓ Detected on this Mac (VS Code)" || echo "○ Not detected (optional)")"
-echo "  [6] 🔷 Gemini (Studio):   $([ "$HAS_GEMINI" = true ] && echo "✓ Chave configurada" || echo "○ Chave de API (opcional)")"
+echo "  [6] 🔷 Gemini (Studio):   $([ "$HAS_GEMINI" = true ] && echo "✓ Key configured" || echo "○ API key (optional)")"
 echo ""
 
 # ----------------------------------------------------
@@ -120,6 +120,7 @@ cfg = {
     },
     'refresh_interval_seconds': 30,
     'hidden_hud_gauges': [],
+    'launch_at_login': True,
     'onboarding_completed': True
 }
 os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -132,7 +133,7 @@ fi
 # ----------------------------------------------------
 # 3. COMPILAÇÃO E INSTALAÇÃO
 # ----------------------------------------------------
-echo "⚡ Compilando o AI Gauge para macOS..."
+echo "⚡ Building AI Gauge for macOS..."
 "${SCRIPT_DIR}/build.sh"
 
 echo "📲 Installing to /Applications..."
@@ -143,6 +144,33 @@ cp -R "${SCRIPT_DIR}/AI Gauge.app" /Applications/
 # Clear quarantine bit
 xattr -cr "/Applications/AI Gauge.app" 2>/dev/null || true
 
+# Configure LaunchAgent (default: open at login, unless user explicitly disabled it)
+LAUNCH_AGENT_DIR="${HOME}/Library/LaunchAgents"
+LAUNCH_AGENT_PLIST="${LAUNCH_AGENT_DIR}/br.com.vh2c.ai-gauge.plist"
+SHOULD_AUTOSTART="$(python3 -c "import json, os; p='$CONFIG_FILE'; print('false' if os.path.exists(p) and json.load(open(p)).get('launch_at_login') is False else 'true')" 2>/dev/null || echo true)"
+if [ "$SHOULD_AUTOSTART" = "true" ]; then
+    mkdir -p "${LAUNCH_AGENT_DIR}"
+    cat << 'PLIST_EOF' > "${LAUNCH_AGENT_PLIST}"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>br.com.vh2c.ai-gauge</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/open</string>
+        <string>/Applications/AI Gauge.app</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <false/>
+</dict>
+</plist>
+PLIST_EOF
+fi
+
 # Package ZIP for Downloads and Releases
 mkdir -p "${REPO_DIR}/dist" "${HOME}/Downloads"
 (cd "${SCRIPT_DIR}" && zip -r -y "${REPO_DIR}/dist/AI-Gauge-macOS-vh2c.zip" "AI Gauge.app")
@@ -151,8 +179,8 @@ cp "${REPO_DIR}/dist/AI-Gauge-macOS-vh2c.zip" "${HOME}/Downloads/"
 echo ""
 echo "=========================================================="
 echo " 🎉 AI Gauge installed and pre-configured successfully!"
-echo " 📍 Aplicativo: /Applications/AI Gauge.app"
-echo " 📦 Arquivo ZIP copiado para: ~/Downloads/AI-Gauge-macOS-vh2c.zip"
+echo " 📍 App: /Applications/AI Gauge.app"
+echo " 📦 ZIP archive copied to: ~/Downloads/AI-Gauge-macOS-vh2c.zip"
 echo " 💡 Tip: You can open it with 'open \"/Applications/AI Gauge.app\"'"
 echo "    and manage quotas at any time in Preferences (⌘,)."
 echo "=========================================================="

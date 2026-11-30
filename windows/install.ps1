@@ -5,10 +5,10 @@ $ErrorActionPreference = "Stop"
 
 trap {
     Write-Host ""
-    Write-Host "❌ Erro durante a instalação: $($_.Exception.Message)" -ForegroundColor Red
-    Write-Host "Detalhes: $($_.Exception.ToString())" -ForegroundColor DarkGray
+    Write-Host "❌ Error during installation: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "Details: $($_.Exception.ToString())" -ForegroundColor DarkGray
     Write-Host ""
-    Write-Host "Pressione qualquer tecla para encerrar..."
+    Write-Host "Press any key to exit..."
     try { [Console]::ReadKey($true) | Out-Null } catch {}
     exit 1
 }
@@ -148,7 +148,7 @@ Write-Host "  [2] 🟣 Claude (Pro/Code): $(if ($HasClaude) {'✓ Session / Toke
 Write-Host "  [3] 🟢 ChatGPT (Desktop): $(if ($HasChatGPT) {'✓ Desktop Session / Codex detected'} else {'○ Not detected (optional)'})" -ForegroundColor $(if ($HasChatGPT) {'Green'} else {'Gray'})
 Write-Host "  [4] 🔮 Cursor (IDE):      $(if ($HasCursor) {'✓ Detected on this system'} else {'○ Not detected (optional)'})" -ForegroundColor $(if ($HasCursor) {'Green'} else {'Gray'})
 Write-Host "  [5] 🔴 Copilot (VS Code): $(if ($HasCopilot) {'✓ Detected (VS Code)'} else {'○ Not detected (optional)'})" -ForegroundColor $(if ($HasCopilot) {'Green'} else {'Gray'})
-Write-Host "  [6] 🔷 Gemini (Studio):   $(if ($HasGemini) {'✓ Chave configurada'} else {'○ Chave de API (opcional)'})" -ForegroundColor $(if ($HasGemini) {'Green'} else {'Gray'})
+Write-Host "  [6] 🔷 Gemini (Studio):   $(if ($HasGemini) {'✓ Key configured'} else {'○ API key (optional)'})" -ForegroundColor $(if ($HasGemini) {'Green'} else {'Gray'})
 Write-Host ""
 
 $EnableAnti = $true
@@ -193,6 +193,7 @@ if ((-not (Test-Path $ConfigFile)) -or ($args -contains "--setup")) {
         }
         refresh_interval_seconds = 30
         hidden_hud_gauges = @()
+        launch_at_login = $true
         onboarding_completed = $true
     }
     $CfgJson = $CfgObj | ConvertTo-Json -Depth 5
@@ -269,7 +270,7 @@ function Install-PortableNode ($DestDir) {
         Expand-Archive -Path $zipPath -DestinationPath $tmp -Force
         New-Item -ItemType Directory -Path $binDir -Force | Out-Null
         Copy-Item -Path (Join-Path $tmp "node-$ver-$arch\node.exe") -Destination $nodeExe -Force
-        Write-Host "✅ Node.js $ver instalado em $binDir" -ForegroundColor Green
+        Write-Host "✅ Node.js $ver installed at $binDir" -ForegroundColor Green
         return $true
     } catch {
         Write-Host "⚠️  Could not fetch Node.js automatically: $($_.Exception.Message)" -ForegroundColor Yellow
@@ -300,14 +301,14 @@ function Find-SystemNode {
 
 $targetNode = Join-Path $TargetDir "bin\node.exe"
 if (Test-Path $targetNode) {
-    Write-Host "✅ Node.js embutido encontrado." -ForegroundColor Green
+    Write-Host "✅ Bundled Node.js found." -ForegroundColor Green
 } else {
     $sysNode = Find-SystemNode
     if ($sysNode) {
-        Write-Host "✅ Node.js já instalado no sistema detectado: $sysNode" -ForegroundColor Green
+        Write-Host "✅ System Node.js detected: $sysNode" -ForegroundColor Green
         New-Item -ItemType Directory -Path (Join-Path $TargetDir "bin") -Force | Out-Null
         Copy-Item -Path $sysNode -Destination $targetNode -Force
-        Write-Host "   ✓ Copiado para o diretório do AI Gauge (dispensa download adicional)." -ForegroundColor Green
+        Write-Host "   ✓ Copied to the AI Gauge directory (no extra download needed)." -ForegroundColor Green
     } else {
         Install-PortableNode $TargetDir | Out-Null
     }
@@ -384,7 +385,24 @@ if (Test-Path $UninstallPs1) {
 }
 
 Write-Host "✅ Start Menu shortcut created!" -ForegroundColor Green
-Write-Host "🚀 Iniciando o AI Gauge..." -ForegroundColor Cyan
+
+# 4. Launch at login (default: enabled, unless user explicitly disabled it in config.json)
+try {
+    $shouldAutoStart = $true
+    if (Test-Path $ConfigFile) {
+        $existingCfg = ((Get-Content -Path $ConfigFile -Raw -Encoding UTF8).TrimStart([char]0xFEFF)) | ConvertFrom-Json
+        if ($existingCfg -and $null -ne $existingCfg.launch_at_login -and (-not [bool]$existingCfg.launch_at_login)) {
+            $shouldAutoStart = $false
+        }
+    }
+    $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+    if ($shouldAutoStart) {
+        if (-not (Test-Path $runKey)) { New-Item -Path $runKey -Force | Out-Null }
+        Set-ItemProperty -Path $runKey -Name "AIGauge" -Value "wscript.exe `"$targetVbs`""
+    }
+} catch {}
+
+Write-Host "🚀 Launching AI Gauge..." -ForegroundColor Cyan
 
 Start-Process "wscript.exe" -ArgumentList "`"$targetVbs`""
 

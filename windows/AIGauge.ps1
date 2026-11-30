@@ -363,6 +363,24 @@ function Load-CurrentConfig {
     return $null
 }
 
+function Set-LaunchAtLogin ([bool]$enabled) {
+    try {
+        $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+        if ($enabled) {
+            $vbsPath = Join-Path $ScriptDir "AIGauge.vbs"
+            if (-not (Test-Path $vbsPath)) {
+                $vbsPath = Join-Path (Join-Path $env:LOCALAPPDATA "AIGauge") "AIGauge.vbs"
+            }
+            if (Test-Path $vbsPath) {
+                if (-not (Test-Path $runKey)) { New-Item -Path $runKey -Force | Out-Null }
+                Set-ItemProperty -Path $runKey -Name "AIGauge" -Value "wscript.exe `"$vbsPath`""
+            }
+        } else {
+            Remove-ItemProperty -Path $runKey -Name "AIGauge" -ErrorAction SilentlyContinue
+        }
+    } catch {}
+}
+
 function Get-ProviderKey ($groupName, $providerName) {
     $gn = "$groupName".ToLower()
     $pn = "$providerName".ToLower()
@@ -774,11 +792,10 @@ $global:quotaPoll.Add_Tick({
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     
-                    <!-- HUD Top Controls (Mac-identical: borderless icons) -->
+                    <!-- HUD Top Controls (⤢ Main Window, ✕ Quit AI Gauge) -->
                     <Grid Grid.Row="0" Margin="2,0,2,4" Height="20">
-                        <Button Name="BtnHudCockpit" Content="⤢" Width="22" Height="20" HorizontalAlignment="Left" ToolTip="Cockpit Mode (Ctrl+M)" Background="Transparent" Foreground="#A6A6AE" BorderThickness="0" FontSize="12" FontWeight="Bold" Cursor="Hand"/>
-                        <Button Name="BtnHudMenu" Content="⋯" Width="22" Height="20" HorizontalAlignment="Center" ToolTip="Options" Background="Transparent" Foreground="#A6A6AE" BorderThickness="0" FontSize="14" FontWeight="Bold" Cursor="Hand"/>
-                        <Button Name="BtnHudClose" Content="✕" Width="22" Height="20" HorizontalAlignment="Right" ToolTip="Close AI Gauge" Background="Transparent" Foreground="#A6A6AE" BorderThickness="0" FontSize="10" FontWeight="Bold" Cursor="Hand"/>
+                        <Button Name="BtnHudCockpit" Content="⤢" Width="22" Height="20" HorizontalAlignment="Left" ToolTip="Open Main Window (Ctrl+M)" Background="Transparent" Foreground="#A6A6AE" BorderThickness="0" FontSize="12" FontWeight="Bold" Cursor="Hand"/>
+                        <Button Name="BtnHudClose" Content="✕" Width="22" Height="20" HorizontalAlignment="Right" ToolTip="Quit AI Gauge" Background="Transparent" Foreground="#A6A6AE" BorderThickness="0" FontSize="10" FontWeight="Bold" Cursor="Hand"/>
                     </Grid>
                     
                     <!-- HUD Tachometer Gauges List (Zero wide scrollbar, smooth wheel scroll) -->
@@ -1037,17 +1054,12 @@ function Show-HudMenu {
 
     $menu.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
 
-    $miOrient = New-Object System.Windows.Controls.MenuItem
-    $miOrient.Header = if ($global:HudOrientation -eq "vertical") { "Switch to Horizontal Bar" } else { "Switch to Vertical Bar" }
-    $miOrient.Add_Click({ Toggle-HudOrientation })
-    $menu.Items.Add($miOrient) | Out-Null
-
     $miCockpit = New-Object System.Windows.Controls.MenuItem
     $miCockpit.Header = "Open full window"
     $miCockpit.Add_Click({ Toggle-HudMode })
     $menu.Items.Add($miCockpit) | Out-Null
 
-    $menu.PlacementTarget = $btnHudMenu
+    if ($btnHudMenu) { $menu.PlacementTarget = $btnHudMenu }
     $menu.Placement = [System.Windows.Controls.Primitives.PlacementMode]::Bottom
     $menu.IsOpen = $true
 }
@@ -1345,7 +1357,7 @@ $btnHud.Add_Click({ Toggle-HudMode })
 
 $btnHudClose.Add_Click({ Hide-HudPeekHandle; $window.Close() })
 $btnHudCockpit.Add_Click({ Toggle-HudMode })
-$btnHudMenu.Add_Click({ Show-HudMenu })
+if ($btnHudMenu) { $btnHudMenu.Add_Click({ Show-HudMenu }) }
 
 $hudView.Add_MouseEnter({
     $global:isHoveringHud = $true
@@ -2893,6 +2905,14 @@ function Show-SettingsDialog {
         
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
             <StackPanel Name="SettingsStack" Margin="0,0,6,0">
+                <!-- Startup -->
+                <Border Background="#1E1E22" BorderBrush="#2C2C30" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,0,8">
+                    <StackPanel>
+                        <TextBlock Text="Startup" Foreground="#A1A1AA" FontSize="10" FontWeight="Bold" Margin="0,0,0,6"/>
+                        <CheckBox Name="ChkLaunchAtLogin" Content="Open AI Gauge automatically when you log in" Foreground="#FFFFFF" FontWeight="Bold" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Border>
+
                 <!-- HUD Side Bar Behavior -->
                 <Border Background="#1E1E22" BorderBrush="#2C2C30" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,0,8">
                     <StackPanel>
@@ -3087,6 +3107,7 @@ function Show-SettingsDialog {
     $btnCfgScan = $cfgWin.FindName("BtnCfgScan")
     $btnCfgHud = $cfgWin.FindName("BtnCfgHud")
     $btnCancel = $cfgWin.FindName("BtnCancel")
+    $chkLaunchAtLogin = $cfgWin.FindName("ChkLaunchAtLogin")
     $chkHudAutoHide = $cfgWin.FindName("ChkHudAutoHide")
     $chkHudShowOnActivity = $cfgWin.FindName("ChkHudShowOnActivity")
 
@@ -3094,6 +3115,8 @@ function Show-SettingsDialog {
     $pData = if ($currentCfg -and $currentCfg.providers) { $currentCfg.providers } else { @{} }
     $sColors = if ($currentCfg -and $currentCfg.section_colors) { $currentCfg.section_colors } else { @{} }
 
+    $launchAtLoginEnabled = if ($currentCfg -and $null -ne $currentCfg.launch_at_login) { [bool]$currentCfg.launch_at_login } else { $true }
+    $chkLaunchAtLogin.IsChecked = $launchAtLoginEnabled
     $autoHideEnabled = [bool]($currentCfg -and $currentCfg.hud_auto_hide)
     $showOnActEnabled = if ($currentCfg -and $null -ne $currentCfg.hud_show_on_activity) { [bool]$currentCfg.hud_show_on_activity } else { $true }
     $chkHudAutoHide.IsChecked = $autoHideEnabled
@@ -3351,6 +3374,7 @@ function Show-SettingsDialog {
         CfgWin       = $cfgWin
         SwatchPanels = $swatchPanels
         ApiTestState = $apiTestState
+        ChkLaunchAtLogin = $chkLaunchAtLogin
         ChkHudAutoHide = $chkHudAutoHide
         ChkHudShowOnActivity = $chkHudShowOnActivity
         ChkAnti      = $chkAnti
@@ -3437,6 +3461,7 @@ function Show-SettingsDialog {
             section_colors = $colorsOut
             refresh_interval_seconds = 30
             hidden_hud_gauges = @(Get-HiddenGauges)
+            launch_at_login = [bool]$st.ChkLaunchAtLogin.IsChecked
             hud_auto_hide = [bool]$st.ChkHudAutoHide.IsChecked
             hud_show_on_activity = [bool]$st.ChkHudShowOnActivity.IsChecked
             onboarding_completed = $true
@@ -3444,6 +3469,7 @@ function Show-SettingsDialog {
         
         $jsonStr = $newCfg | ConvertTo-Json -Depth 5
         Write-Utf8NoBom $ConfigFile $jsonStr
+        Set-LaunchAtLogin ([bool]$st.ChkLaunchAtLogin.IsChecked)
         try {
             $acl = Get-Acl -Path $ConfigFile
             $acl.SetAccessRuleProtection($true, $false)
@@ -3668,5 +3694,11 @@ $global:activityTimer.Add_Tick({
     } catch {}
 })
 $global:activityTimer.Start()
+
+try {
+    $bootCfg = Load-CurrentConfig
+    $bootLaunchAtLogin = if ($bootCfg -and $null -ne $bootCfg.launch_at_login) { [bool]$bootCfg.launch_at_login } else { $true }
+    Set-LaunchAtLogin $bootLaunchAtLogin
+} catch {}
 
 $window.ShowDialog() | Out-Null

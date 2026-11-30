@@ -1,9 +1,9 @@
 ﻿; AI Gauge - Windows Setup (Inno Setup 6)
-; Build:  ISCC.exe /DMyAppVersion=1.3.4 windows\installer\AIGauge.iss
+; Build:  ISCC.exe /DMyAppVersion=1.3.5 windows\installer\AIGauge.iss
 ; Needs windows\bin\node.exe (see windows\installer\fetch-node.ps1). Output: dist\AI-Gauge-Setup.exe
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.3.4"
+  #define MyAppVersion "1.3.5"
 #endif
 
 [Setup]
@@ -69,6 +69,8 @@ Type: files; Name: "{app}\AntigravityQuotaHub.vbs"
 [Registry]
 ; Remove the "Apps installed" entry created by the older install.ps1 (Setup registers its own)
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\AIGauge"; Flags: deletekey
+; Launch AI Gauge automatically at Windows login by default (can be toggled in Settings)
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "AIGauge"; ValueData: "wscript.exe ""{app}\AIGauge.vbs"""; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{sys}\wscript.exe"; Parameters: """{app}\AIGauge.vbs"""; Description: "Launch AI Gauge"; Flags: nowait postinstall skipifsilent

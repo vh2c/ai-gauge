@@ -187,6 +187,48 @@ struct AppConfig: Codable {
     var section_colors: [String: String]?
     var hud_auto_hide: Bool?
     var hud_show_on_activity: Bool?
+    var launch_at_login: Bool?
+}
+
+enum LaunchAtLoginManager {
+    private static let label = "br.com.vh2c.ai-gauge"
+
+    private static var plistURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+            .appendingPathComponent("\(label).plist")
+    }
+
+    private static func resolvedAppPath() -> String {
+        let bundlePath = Bundle.main.bundlePath
+        if bundlePath.hasSuffix(".app") {
+            return bundlePath
+        }
+        return "/Applications/AI Gauge.app"
+    }
+
+    static func setEnabled(_ enabled: Bool) {
+        let fm = FileManager.default
+        let url = plistURL
+        if enabled {
+            let dir = url.deletingLastPathComponent()
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let appPath = resolvedAppPath()
+            let plist: [String: Any] = [
+                "Label": label,
+                "ProgramArguments": ["/usr/bin/open", appPath],
+                "RunAtLoad": true,
+                "KeepAlive": false
+            ]
+            if let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) {
+                try? data.write(to: url, options: .atomic)
+            }
+        } else {
+            if fm.fileExists(atPath: url.path) {
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
 }
 
 struct PastelColor {
@@ -644,9 +686,9 @@ extension QuotaData {
                 }
             }
             sections.append(GaugeSection(
-                name: "Outros Provedores",
+                name: "Other Providers",
                 subtitle: nil,
-                tag: "OUTROS",
+                tag: "OTHER",
                 providerKey: "other",
                 accentColor: NSColor(white: 0.7, alpha: 1.0),
                 activity: otherGroups.first?.activity,
@@ -2011,6 +2053,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     var latestQuota: QuotaData?
     
     // Settings fields
+    var launchAtLoginCheck: NSButton?
     var hudAutoHideCheck: NSButton?
     var hudShowOnActivityCheck: NSButton?
     var geminiCheck: NSButton?
@@ -2068,6 +2111,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         }
         
         let cfg = QuotaManager.loadConfig()
+        LaunchAtLoginManager.setEnabled(cfg.launch_at_login ?? true)
         let configExists = FileManager.default.fileExists(atPath: QuotaManager.configPath)
         let onboardingDone = UserDefaults.standard.bool(forKey: "aigauge_onboarding_completed") || (cfg.onboarding_completed == true)
         
@@ -2918,13 +2962,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         container.layer?.borderWidth = 1.0
         
         if isVertical {
-            // Barra superior de controle vertical: [⤢ Alternar] [⋯ Opções] [✕ Fechar]
+            // Barra superior de controle vertical: [⤢ Janela Principal] [✕ Sair]
             let topBarY = hudH - 26
             
             let toggleBtn = NSButton(title: "", target: self, action: #selector(toggleModeClicked))
             toggleBtn.isBordered = false
             toggleBtn.frame = NSRect(x: 8, y: topBarY, width: 22, height: 20)
-            toggleBtn.toolTip = "Switch to Full Window (Cmd+M)"
+            toggleBtn.toolTip = "Open Main Window (Cmd+M)"
             if let sym = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: "Toggle Mode") {
                 let cfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .bold)
                 toggleBtn.image = sym.withSymbolConfiguration(cfg)
@@ -2932,22 +2976,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             }
             container.addSubview(toggleBtn)
             
-            let menuBtn = NSButton(title: "", target: self, action: #selector(showHudContextMenu(_:)))
-            menuBtn.isBordered = false
-            menuBtn.frame = NSRect(x: (hudW - 22) / 2.0, y: topBarY, width: 22, height: 20)
-            menuBtn.toolTip = "Options Menu"
-            if let sym = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "Options") {
-                let cfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .bold)
-                menuBtn.image = sym.withSymbolConfiguration(cfg)
-                menuBtn.contentTintColor = NSColor(white: 0.65, alpha: 1.0)
-            }
-            container.addSubview(menuBtn)
-            
-            let closeBtn = NSButton(title: "", target: self, action: #selector(closeWindowClicked))
+            let closeBtn = NSButton(title: "", target: self, action: #selector(closeClicked))
             closeBtn.isBordered = false
             closeBtn.frame = NSRect(x: hudW - 30, y: topBarY, width: 22, height: 20)
-            closeBtn.toolTip = "Close Window (✕)"
-            if let sym = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close") {
+            closeBtn.toolTip = "Quit AI Gauge"
+            if let sym = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Quit AI Gauge") {
                 let cfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .bold)
                 closeBtn.image = sym.withSymbolConfiguration(cfg)
                 closeBtn.contentTintColor = NSColor(white: 0.65, alpha: 1.0)
@@ -2962,7 +2995,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                 iconLabel.frame = NSRect(x: 10, y: hudH - 58, width: hudW - 20, height: 26)
                 container.addSubview(iconLabel)
                 
-                let emptyTitle = NSTextField(labelWithString: "Sem Cotas")
+                let emptyTitle = NSTextField(labelWithString: "No Quotas")
                 emptyTitle.font = NSFont.systemFont(ofSize: 11.5, weight: .bold)
                 emptyTitle.textColor = .white
                 emptyTitle.alignment = .center
@@ -3081,7 +3114,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         } else {
             // Horizontal HUD
             if totalItems == 0 {
-                let msgLabel = NSTextField(labelWithString: "📡 Sem cotas ativas no momento")
+                let msgLabel = NSTextField(labelWithString: "📡 No active quotas right now")
                 msgLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
                 msgLabel.textColor = .white
                 msgLabel.frame = NSRect(x: 14, y: hudH - 36, width: hudW - 60, height: 16)
@@ -3130,11 +3163,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             }
             
             let colX = hudW - 30
-            let closeBtn = NSButton(title: "", target: self, action: #selector(closeWindowClicked))
+            let closeBtn = NSButton(title: "", target: self, action: #selector(closeClicked))
             closeBtn.isBordered = false
-            closeBtn.frame = NSRect(x: colX, y: hudH - 28, width: 22, height: 20)
-            closeBtn.toolTip = "Close Window (✕)"
-            if let sym = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close") {
+            closeBtn.frame = NSRect(x: colX, y: hudH - 34, width: 22, height: 20)
+            closeBtn.toolTip = "Quit AI Gauge"
+            if let sym = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Quit AI Gauge") {
                 let cfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .bold)
                 closeBtn.image = sym.withSymbolConfiguration(cfg)
                 closeBtn.contentTintColor = NSColor(white: 0.65, alpha: 1.0)
@@ -3143,25 +3176,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             
             let toggleBtn = NSButton(title: "", target: self, action: #selector(toggleModeClicked))
             toggleBtn.isBordered = false
-            toggleBtn.frame = NSRect(x: colX, y: (hudH - 20) / 2.0, width: 22, height: 20)
-            toggleBtn.toolTip = "Switch to Full Window (Cmd+M)"
+            toggleBtn.frame = NSRect(x: colX, y: 14, width: 22, height: 20)
+            toggleBtn.toolTip = "Open Main Window (Cmd+M)"
             if let sym = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: "Toggle Mode") {
                 let cfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .bold)
                 toggleBtn.image = sym.withSymbolConfiguration(cfg)
                 toggleBtn.contentTintColor = NSColor(white: 0.65, alpha: 1.0)
             }
             container.addSubview(toggleBtn)
-            
-            let menuBtn = NSButton(title: "", target: self, action: #selector(showHudContextMenu(_:)))
-            menuBtn.isBordered = false
-            menuBtn.frame = NSRect(x: colX, y: 10, width: 22, height: 20)
-            menuBtn.toolTip = "Options Menu"
-            if let sym = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "Options") {
-                let cfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .bold)
-                menuBtn.image = sym.withSymbolConfiguration(cfg)
-                menuBtn.contentTintColor = NSColor(white: 0.65, alpha: 1.0)
-            }
-            container.addSubview(menuBtn)
             
             let annUrl = quota.announcement?.action_url?.trimmingCharacters(in: .whitespacesAndNewlines)
             let effectiveAnnUrl = (annUrl != nil && !annUrl!.isEmpty) ? annUrl : nil
@@ -3228,11 +3250,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         fullItem.target = self
         menu.addItem(fullItem)
         
-        let orientTitle = (hudOrientation == .vertical) ? "Switch to Horizontal Bar" : "Switch to Vertical Bar"
-        let orientItem = NSMenuItem(title: orientTitle, action: #selector(toggleHudOrientation), keyEquivalent: "o")
-        orientItem.target = self
-        menu.addItem(orientItem)
-        
         let refreshItem = NSMenuItem(title: "Refresh Data Now", action: #selector(refreshClicked), keyEquivalent: "r")
         refreshItem.target = self
         menu.addItem(refreshItem)
@@ -3253,10 +3270,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         menu.addItem(brandItem)
         
         menu.addItem(NSMenuItem.separator())
-        
-        let closeWinItem = NSMenuItem(title: "Close Window (✕)", action: #selector(closeWindowClicked), keyEquivalent: "w")
-        closeWinItem.target = self
-        menu.addItem(closeWinItem)
         
         let closeItem = NSMenuItem(title: "Quit AI Gauge", action: #selector(closeClicked), keyEquivalent: "q")
         closeItem.target = self
@@ -3765,6 +3778,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                     if let reset = b.reset_in, !reset.isEmpty {
                         if isOutdated {
                             let signInBtn = NSButton(frame: NSRect(x: cardView.frame.width - 210, y: cardY + 1, width: 140, height: 15))
+                            signInBtn.identifier = NSUserInterfaceItemIdentifier(provKey)
                             signInBtn.isBordered = false
                             signInBtn.target = self
                             signInBtn.action = #selector(handleOutdatedSignInClicked(_:))
@@ -3998,23 +4012,111 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         }
     }
     
+    static func findCodexBinary() -> Bool {
+        let fm = FileManager.default
+        let candidates = [
+            "/opt/homebrew/bin/codex",
+            "/usr/local/bin/codex",
+            NSString(string: "~/.local/bin/codex").expandingTildeInPath
+        ]
+        return candidates.contains { fm.isExecutableFile(atPath: $0) }
+    }
+
     @objc func handleOutdatedSignInClicked(_ sender: Any?) {
+        let provKey = (sender as? NSButton)?.identifier?.rawValue ?? ""
         let alert = NSAlert()
-        alert.messageText = "Renew AI Quota Credentials"
-        alert.informativeText = "AI Gauge detected that credentials for this provider are out of date.\n\n• Claude: If you use Claude Desktop, simply open Claude.app and chat. To sign in with Claude Code CLI, click 'Sign in to Claude Code' (runs claude auth login --claudeai).\n• ChatGPT: Open the ChatGPT app and sign in.\n\nAfter signing in, click 'Refresh' in AI Gauge."
-        alert.addButton(withTitle: "Sign in to Claude Code")
-        alert.addButton(withTitle: "Open Claude.ai")
-        alert.addButton(withTitle: "OK")
-        let resp = alert.runModal()
-        if resp == .alertFirstButtonReturn {
-            let script = "tell application \"Terminal\" to do script \"claude auth login --claudeai\" activate"
-            if let appleScript = NSAppleScript(source: script) {
-                var err: NSDictionary?
-                appleScript.executeAndReturnError(&err)
+
+        switch provKey {
+        case "chatgpt_subscription":
+            let hasChatGPTApp = FileManager.default.fileExists(atPath: "/Applications/ChatGPT.app")
+            let hasCodexCli = AppDelegate.findCodexBinary()
+            alert.messageText = "Renew ChatGPT / Codex Credentials"
+            if hasCodexCli {
+                alert.informativeText = "Your ChatGPT / Codex session has expired.\n\n• Click 'Sign in with Codex' to renew via Codex CLI (runs codex login).\n• Or open ChatGPT to sign in again, or paste a token in Settings.\n\nAfter signing in, click 'Refresh' in AI Gauge."
+                alert.addButton(withTitle: "Sign in with Codex")
+                alert.addButton(withTitle: hasChatGPTApp ? "Open ChatGPT App" : "Open ChatGPT.com")
+                alert.addButton(withTitle: "OK")
+                let resp = alert.runModal()
+                if resp == .alertFirstButtonReturn {
+                    let script = "tell application \"Terminal\" to do script \"codex login\" activate"
+                    if let appleScript = NSAppleScript(source: script) {
+                        var err: NSDictionary?
+                        appleScript.executeAndReturnError(&err)
+                    }
+                } else if resp == .alertSecondButtonReturn {
+                    if hasChatGPTApp {
+                        NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/ChatGPT.app"))
+                    } else if let url = URL(string: "https://chatgpt.com") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            } else {
+                alert.informativeText = "Your ChatGPT / Codex session has expired.\n\n• Open ChatGPT and sign in again, or paste a fresh access token in Settings.\n\nAfter signing in, click 'Refresh' in AI Gauge."
+                alert.addButton(withTitle: hasChatGPTApp ? "Open ChatGPT App" : "Open ChatGPT.com")
+                alert.addButton(withTitle: "Open Settings")
+                alert.addButton(withTitle: "OK")
+                let resp = alert.runModal()
+                if resp == .alertFirstButtonReturn {
+                    if hasChatGPTApp {
+                        NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/ChatGPT.app"))
+                    } else if let url = URL(string: "https://chatgpt.com") {
+                        NSWorkspace.shared.open(url)
+                    }
+                } else if resp == .alertSecondButtonReturn {
+                    self.openSettings()
+                }
             }
-        } else if resp == .alertSecondButtonReturn {
-            if let url = URL(string: "https://claude.ai") {
-                NSWorkspace.shared.open(url)
+
+        case "claude_pro":
+            alert.messageText = "Renew Claude Credentials"
+            alert.informativeText = "Your Claude session has expired.\n\n• Claude Desktop: open Claude.app and send a message.\n• Claude Code CLI: click 'Sign in to Claude Code' (runs claude auth login --claudeai).\n\nAfter signing in, click 'Refresh' in AI Gauge."
+            alert.addButton(withTitle: "Sign in to Claude Code")
+            alert.addButton(withTitle: "Open Claude.ai")
+            alert.addButton(withTitle: "OK")
+            let resp = alert.runModal()
+            if resp == .alertFirstButtonReturn {
+                let script = "tell application \"Terminal\" to do script \"claude auth login --claudeai\" activate"
+                if let appleScript = NSAppleScript(source: script) {
+                    var err: NSDictionary?
+                    appleScript.executeAndReturnError(&err)
+                }
+            } else if resp == .alertSecondButtonReturn {
+                if let url = URL(string: "https://claude.ai") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+
+        case "cursor":
+            let hasCursorApp = FileManager.default.fileExists(atPath: "/Applications/Cursor.app")
+            alert.messageText = "Renew Cursor Credentials"
+            alert.informativeText = "Your Cursor session has expired. Open Cursor IDE and sign in, or update your token in Settings, then click 'Refresh' in AI Gauge."
+            alert.addButton(withTitle: hasCursorApp ? "Open Cursor" : "Open Settings")
+            alert.addButton(withTitle: "OK")
+            let resp = alert.runModal()
+            if resp == .alertFirstButtonReturn {
+                if hasCursorApp {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Cursor.app"))
+                } else {
+                    self.openSettings()
+                }
+            }
+
+        case "github_copilot":
+            alert.messageText = "Renew GitHub Copilot Credentials"
+            alert.informativeText = "Your GitHub Copilot session has expired. Sign in again in VS Code or update your token in Settings, then click 'Refresh' in AI Gauge."
+            alert.addButton(withTitle: "Open Settings")
+            alert.addButton(withTitle: "OK")
+            if alert.runModal() == .alertFirstButtonReturn {
+                self.openSettings()
+            }
+
+        default:
+            alert.messageText = "Renew AI Quota Credentials"
+            alert.informativeText = "Credentials for this provider are out of date. Please sign in again or update your token in Settings, then click 'Refresh' in AI Gauge."
+            alert.addButton(withTitle: "Open Settings")
+            alert.addButton(withTitle: "OK")
+            if alert.runModal() == .alertFirstButtonReturn {
+                self.openSettings()
             }
         }
     }
@@ -4126,6 +4228,36 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         let scrollContent = FlippedContentView(frame: NSRect(x: 0, y: 0, width: winW, height: 1100))
         
         var cy: CGFloat = 12.0
+
+        // 0a. Startup Card
+        let startupCardH: CGFloat = 58
+        let startupCard = FlippedBox(frame: NSRect(x: 18, y: cy, width: cardW, height: startupCardH))
+        startupCard.boxType = .custom
+        startupCard.fillColor = colorCard
+        startupCard.borderColor = colorBorder
+        startupCard.borderWidth = 1
+        startupCard.cornerRadius = 8
+        scrollContent.addSubview(startupCard)
+
+        let startupTitle = NSTextField(labelWithString: "Startup")
+        startupTitle.font = NSFont.systemFont(ofSize: 12.5, weight: .bold)
+        startupTitle.textColor = .white
+        startupTitle.frame = NSRect(x: 14, y: 10, width: cardW - 28, height: 16)
+        startupCard.addSubview(startupTitle)
+
+        let launchLoginBtn = ContrastCheckbox(frame: NSRect(x: 14, y: 31, width: cardW - 28, height: 18))
+        launchLoginBtn.state = (cfg.launch_at_login ?? true) ? .on : .off
+        launchLoginBtn.attributedTitle = NSAttributedString(
+            string: "Open AI Gauge automatically when you log in",
+            attributes: [
+                .foregroundColor: NSColor(white: 0.92, alpha: 1.0),
+                .font: NSFont.systemFont(ofSize: 11, weight: .medium)
+            ]
+        )
+        startupCard.addSubview(launchLoginBtn)
+        self.launchAtLoginCheck = launchLoginBtn
+
+        cy += startupCardH + 12
 
         // 0. HUD Auto-Hide Behavior Card
         let hudCardH: CGFloat = 82
@@ -4800,14 +4932,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         )
         footerView.addSubview(cancelBtn)
         
-        let obBtn = NSButton(title: "Assistente Inicial...", target: self, action: #selector(openOnboardingFromSettings))
+        let obBtn = NSButton(title: "Setup Assistant...", target: self, action: #selector(openOnboardingFromSettings))
         obBtn.isBordered = false
         obBtn.wantsLayer = true
         obBtn.layer?.backgroundColor = NSColor(srgbRed: 0x24/255.0, green: 0x24/255.0, blue: 0x2C/255.0, alpha: 1.0).cgColor
         obBtn.layer?.cornerRadius = 6
         obBtn.frame = NSRect(x: 238, y: 11, width: 140, height: 34)
         obBtn.attributedTitle = NSAttributedString(
-            string: "Assistente Inicial...",
+            string: "Setup Assistant...",
             attributes: [
                 .foregroundColor: NSColor(white: 0.85, alpha: 1.0),
                 .font: NSFont.systemFont(ofSize: 11.5, weight: .medium)
@@ -5081,12 +5213,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         }
         cfg.hidden_hud_gauges = hiddenList
         cfg.section_colors = self.selectedSectionColors
+        cfg.launch_at_login = (launchAtLoginCheck?.state == .on)
         cfg.hud_auto_hide = (hudAutoHideCheck?.state == .on)
         cfg.hud_show_on_activity = (hudShowOnActivityCheck?.state == .on)
         hudIdleSince = nil
         hudManualOverride = false
         
         QuotaManager.saveConfig(cfg)
+        LaunchAtLoginManager.setEnabled(cfg.launch_at_login ?? true)
         settingsWindow?.orderOut(nil)
         performRefresh(animated: true)
         applyHudAutoHidePolicy()

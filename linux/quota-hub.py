@@ -168,7 +168,8 @@ def load_config():
             "anthropic": {"enabled": False, "api_key": ""}
         },
         "refresh_interval_seconds": 30,
-        "hidden_hud_gauges": []
+        "hidden_hud_gauges": [],
+        "launch_at_login": True
     }
 
 def save_config(cfg):
@@ -182,6 +183,37 @@ def save_config(cfg):
             pass
     except Exception as e:
         print(f"Error saving settings: {e}")
+
+def set_launch_at_login(enabled: bool):
+    try:
+        autostart_dir = Path.home() / ".config" / "autostart"
+        desktop_file = autostart_dir / "ai-gauge.desktop"
+        if enabled:
+            autostart_dir.mkdir(parents=True, exist_ok=True)
+            bin_launcher = Path.home() / ".local" / "bin" / "gemini-gauge"
+            if bin_launcher.exists():
+                exec_cmd = str(bin_launcher)
+            else:
+                exec_cmd = f"{sys.executable} {Path(__file__).resolve()}"
+            icon_path = Path.home() / ".local" / "share" / "universal-ai-quota" / "icon.png"
+            if not icon_path.exists():
+                icon_path = APP_DIR / "icon.png"
+            content = (
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Name=AI Gauge\n"
+                "Comment=Smart AI Quota & Rate Limit Monitor (VH2C)\n"
+                f"Exec={exec_cmd}\n"
+                f"Icon={icon_path}\n"
+                "Terminal=false\n"
+                "X-GNOME-Autostart-enabled=true\n"
+            )
+            desktop_file.write_text(content, encoding="utf-8")
+        else:
+            if desktop_file.exists():
+                desktop_file.unlink()
+    except Exception:
+        pass
 
 def find_node():
     # 1. Check local app embedded/portable node
@@ -947,6 +979,7 @@ class QuotaHubAppLinux:
         self.orientation = self.prefs.get("orientation", "vertical")
         self.settings_dlg = None
         self.app_started_at = time.time()
+        set_launch_at_login(bool(load_config().get("launch_at_login", True)))
         self.promo_last_shown_at = 0.0
         self.promo_scheduled = False
         self.promo_window = None
@@ -1502,6 +1535,20 @@ class QuotaHubAppLinux:
             cb = ModernCheckbox(parent, text=label, variable=v, fg="#CBD5E1", bg="#1E1E22", font=("Sans", 8))
             cb.pack(side="left", padx=(0, 12))
 
+        # 0a. Startup Card
+        f_startup = make_card()
+        tk.Label(f_startup, text="Startup", font=("Sans", 8, "bold"), fg="#A1A1AA", bg="#1E1E22").pack(anchor="w", pady=(0, 6))
+        var_launch_at_login = tk.BooleanVar(value=bool(cfg.get("launch_at_login", True)))
+        cb_launch_at_login = ModernCheckbox(
+            f_startup,
+            text="Open AI Gauge automatically when you log in",
+            variable=var_launch_at_login,
+            fg="#FFFFFF",
+            bg="#1E1E22",
+            font=("Sans", 9, "bold"),
+        )
+        cb_launch_at_login.pack(anchor="w")
+
         # 0. HUD Side Bar Behavior Card
         f_hud_beh = make_card()
         tk.Label(f_hud_beh, text="HUD Side Bar Behavior", font=("Sans", 8, "bold"), fg="#A1A1AA", bg="#1E1E22").pack(anchor="w", pady=(0, 6))
@@ -1800,9 +1847,11 @@ class QuotaHubAppLinux:
             new_cfg["section_colors"] = dict(sec_colors_state)
             new_cfg["refresh_interval_seconds"] = 30
             new_cfg["hidden_hud_gauges"] = hidden_list
+            new_cfg["launch_at_login"] = bool(var_launch_at_login.get())
             new_cfg["hud_auto_hide"] = bool(var_hud_auto_hide.get())
             new_cfg["hud_show_on_activity"] = bool(var_hud_show_on_activity.get())
             save_config(new_cfg)
+            set_launch_at_login(new_cfg["launch_at_login"])
             close_dlg()
             self.setup_ui()
             self.refresh(True)
@@ -2591,8 +2640,6 @@ class QuotaHubAppLinux:
         menu = tk.Menu(self.root, tearoff=0, bg="#1E1E24", fg="#FFFFFF", activebackground="#2E3242", activeforeground="#FFFFFF", bd=0)
         self._hud_menu = menu
         menu.add_command(label="Open Full Window (Ctrl+M)", command=self.toggle_mode)
-        orient_lbl = "Switch to Horizontal Bar" if self.orientation == "vertical" else "Switch to Vertical Bar"
-        menu.add_command(label=orient_lbl, command=self.toggle_orientation)
         menu.add_command(label="Refresh Data Now", command=lambda: self.refresh(True))
         menu.add_command(label="Settings...", command=self.open_settings)
         menu.add_separator()
@@ -2693,7 +2740,7 @@ class QuotaHubAppLinux:
         outer.pack(fill="both", expand=True)
 
         if is_vert:
-            # Top Control Bar (matches macOS & Windows: ⤢  ⋯  ✕)
+            # Top Control Bar (⤢ Main Window, ✕ Quit AI Gauge)
             top_bar = tk.Frame(outer, bg="#181818", height=24)
             top_bar.pack(fill="x", side="top", padx=4, pady=(4, 2))
             top_bar.bind("<Button-1>", start_drag)
@@ -2702,11 +2749,6 @@ class QuotaHubAppLinux:
 
             b_cockpit = make_flat_button(top_bar, "⤢", fg="#A6A6AE", bg="#181818", hover_bg="#26262E", font=("Sans", 10, "bold"), padx=4, pady=0, command=self.toggle_mode)
             b_cockpit.pack(side="left")
-            b_menu = tk.Label(top_bar, text="⋯", font=("Sans", 11, "bold"), fg="#A6A6AE", bg="#181818", cursor="hand2", padx=4)
-            b_menu.pack(side="left", expand=True)
-            b_menu.bind("<Button-1>", self._show_hud_menu)
-            b_menu.bind("<Enter>", lambda _e: b_menu.config(fg="#FFFFFF"))
-            b_menu.bind("<Leave>", lambda _e: b_menu.config(fg="#A6A6AE"))
             b_close = make_flat_button(top_bar, "✕", fg="#A6A6AE", bg="#181818", hover_bg="#26262E", font=("Sans", 9, "bold"), padx=4, pady=0, command=self.root.destroy)
             b_close.pack(side="right")
 
@@ -2773,14 +2815,11 @@ class QuotaHubAppLinux:
             hud_canvas.bind("<Motion>", _on_hud_v_motion)
             hud_canvas.bind("<Leave>", self._hide_tooltip)
         else:
-            # Horizontal Bar with right-edge control strip matching macOS Horizontal HUD
+            # Horizontal Bar with right-edge control strip (✕ Quit, ⤢ Main Window)
             ctrl_col = tk.Frame(outer, bg="#181818", width=26)
             ctrl_col.pack(fill="y", side="right", padx=(2, 4), pady=6)
             make_flat_button(ctrl_col, "✕", fg="#A6A6AE", bg="#181818", hover_bg="#26262E", font=("Sans", 9, "bold"), padx=4, pady=2, command=self.root.destroy).pack(side="top")
-            make_flat_button(ctrl_col, "⤢", fg="#A6A6AE", bg="#181818", hover_bg="#26262E", font=("Sans", 10, "bold"), padx=4, pady=2, command=self.toggle_mode).pack(side="top", expand=True)
-            b_hm = tk.Label(ctrl_col, text="⋯", font=("Sans", 11, "bold"), fg="#A6A6AE", bg="#181818", cursor="hand2")
-            b_hm.pack(side="bottom")
-            b_hm.bind("<Button-1>", self._show_hud_menu)
+            make_flat_button(ctrl_col, "⤢", fg="#A6A6AE", bg="#181818", hover_bg="#26262E", font=("Sans", 10, "bold"), padx=4, pady=2, command=self.toggle_mode).pack(side="bottom")
 
             hud_canvas = tk.Canvas(outer, bg="#181818", bd=0, highlightthickness=0)
             hud_canvas.pack(fill="both", expand=True)

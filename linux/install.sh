@@ -62,7 +62,7 @@ if ! command -v python3 >/dev/null 2>&1; then
         *) echo "⚠️ Could not identify the package manager to install python3." ;;
     esac
 else
-    echo "✅ Python 3 detectado: $(python3 --version)"
+    echo "✅ Python 3 detected: $(python3 --version)"
 fi
 
 # 5. Check and install Python Tkinter (required for GUI)
@@ -73,17 +73,17 @@ if ! python3 -c "import tkinter" >/dev/null 2>&1; then
         dnf) run_as_root dnf install -y python3-tkinter ;;
         pacman) run_as_root pacman -S --noconfirm tk ;;
         zypper) run_as_root zypper install -y python3-tk ;;
-        *) echo "⚠️ Install the Tkinter package manually for your distribution (ex: sudo apt install python3-tk)." ;;
+        *) echo "⚠️ Install the Tkinter package manually for your distribution (e.g., sudo apt install python3-tk)." ;;
     esac
 else
-    echo "✅ Tkinter (GUI) detectado e funcionando."
+    echo "✅ Tkinter (GUI) detected and working."
 fi
 
 # 6. Check and configure Node.js (multi-provider engine)
 NODE_AVAILABLE=0
 if command -v node >/dev/null 2>&1; then
     NODE_VER="$(node -v 2>/dev/null || echo '')"
-    echo "✅ Node.js detectado no sistema: ${NODE_VER}"
+    echo "✅ System Node.js detected: ${NODE_VER}"
     NODE_AVAILABLE=1
 elif [ -x "${TARGET_DIR}/bin/node" ]; then
     echo "✅ Portable Node.js detected at ${TARGET_DIR}/bin/node"
@@ -114,7 +114,7 @@ if [ "${NODE_AVAILABLE}" -eq 0 ]; then
         chmod +x "${TARGET_DIR}/bin/node"
         echo "✅ Portable Node.js v20 set up successfully at ${TARGET_DIR}/bin/node!"
     else
-        echo "⚠️ Tentando instalar via gerenciador de pacotes do sistema..."
+        echo "⚠️ Trying to install via system package manager..."
         case "${PKG_MANAGER}" in
             apt) run_as_root apt-get update && run_as_root apt-get install -y nodejs ;;
             dnf) run_as_root dnf install -y nodejs ;;
@@ -172,7 +172,7 @@ echo "  [2] 🟣 Claude (Pro/Code): $([ "$HAS_CLAUDE" = true ] && echo "✓ Sess
 echo "  [3] 🟢 ChatGPT (Desktop): $([ "$HAS_CHATGPT" = true ] && echo "✓ Desktop Session / Codex detected" || echo "○ Not detected (optional)")"
 echo "  [4] 🔮 Cursor (IDE):      $([ "$HAS_CURSOR" = true ] && echo "✓ Detected on this system" || echo "○ Not detected (optional)")"
 echo "  [5] 🔴 Copilot (VS Code): $([ "$HAS_COPILOT" = true ] && echo "✓ Detected (VS Code)" || echo "○ Not detected (optional)")"
-echo "  [6] 🔷 Gemini (Studio):   $([ "$HAS_GEMINI" = true ] && echo "✓ Chave configurada" || echo "○ Chave de API (opcional)")"
+echo "  [6] 🔷 Gemini (Studio):   $([ "$HAS_GEMINI" = true ] && echo "✓ Key configured" || echo "○ API key (optional)")"
 echo ""
 
 ENABLE_ANTI=true
@@ -225,6 +225,7 @@ cfg = {
     },
     'refresh_interval_seconds': 30,
     'hidden_hud_gauges': [],
+    'launch_at_login': True,
     'onboarding_completed': True
 }
 os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -300,6 +301,23 @@ chmod +x "${APP_DIR}/gemini-gauge.desktop"
 
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "${APP_DIR}" || true
+fi
+
+# Autostart entry (default: enabled, unless user explicitly disabled it in config.json)
+AUTOSTART_DIR="${HOME}/.config/autostart"
+SHOULD_AUTOSTART="$(python3 -c "import json, os; p='$CONFIG_FILE'; print('false' if os.path.exists(p) and json.load(open(p)).get('launch_at_login') is False else 'true')" 2>/dev/null || echo true)"
+if [ "$SHOULD_AUTOSTART" = "true" ]; then
+    mkdir -p "${AUTOSTART_DIR}"
+    cat << AUTOSTART_EOF > "${AUTOSTART_DIR}/ai-gauge.desktop"
+[Desktop Entry]
+Type=Application
+Name=AI Gauge
+Comment=Smart AI Quota & Rate Limit Monitor (VH2C)
+Exec=${BIN_DIR}/gemini-gauge
+Icon=${TARGET_DIR}/icon.png
+Terminal=false
+X-GNOME-Autostart-enabled=true
+AUTOSTART_EOF
 fi
 
 echo ""

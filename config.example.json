@@ -28,6 +28,7 @@
     }
   },
   "refresh_interval_seconds": 30,
+  "launch_at_login": true,
   "hud_auto_hide": false,
   "hud_show_on_activity": true
 }

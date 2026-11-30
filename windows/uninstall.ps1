@@ -7,7 +7,7 @@ $TargetDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $env:TEMP   # do not keep the install folder locked
 $ConfigDir = Join-Path $env:USERPROFILE ".config\UniversalAIQuota"
 
-$ask = [System.Windows.MessageBox]::Show("Deseja desinstalar o AI Gauge deste computador?", "Uninstall AI Gauge", [System.Windows.MessageBoxButton]::YesNo, [System.Windows.MessageBoxImage]::Question)
+$ask = [System.Windows.MessageBox]::Show("Do you want to uninstall AI Gauge from this computer?", "Uninstall AI Gauge", [System.Windows.MessageBoxButton]::YesNo, [System.Windows.MessageBoxImage]::Question)
 if ($ask -ne [System.Windows.MessageBoxResult]::Yes) { exit 0 }
 
 $removeCfg = [System.Windows.MessageBox]::Show("Also remove your settings (accounts, tokens and colors)?`n`nChoose 'No' to keep them in case you reinstall later.", "Uninstall AI Gauge", [System.Windows.MessageBoxButton]::YesNo, [System.Windows.MessageBoxImage]::Question)
@@ -30,14 +30,15 @@ foreach ($d in $dirs) {
     }
 }
 
-# "Apps installed" entry
+# "Apps installed" entry & startup entry
 Remove-Item -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AIGauge" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "AIGauge" -ErrorAction SilentlyContinue
 
 if ($removeCfg -eq [System.Windows.MessageBoxResult]::Yes) {
     Remove-Item $ConfigDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-[System.Windows.MessageBox]::Show("AI Gauge foi desinstalado.", "AI Gauge", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Information) | Out-Null
+[System.Windows.MessageBox]::Show("AI Gauge has been uninstalled.", "AI Gauge", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Information) | Out-Null
 
 # This script lives inside the install folder, so delete the folder after it exits
 Start-Process -FilePath "cmd.exe" -ArgumentList "/c ping 127.0.0.1 -n 3 >nul & rmdir /s /q `"$TargetDir`"" -WindowStyle Hidden
