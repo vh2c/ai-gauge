@@ -3,6 +3,7 @@
  * Analogous to Claude Pro: monitors 3-hour GPT-4o window and weekly o1 limits
  * Developed by VH2C • https://vh2c.com.br
  */
+const http = require('http');
 const https = require('https');
 const { execFileSync } = require('child_process');
 const fs = require('fs');
@@ -12,12 +13,36 @@ const { markOutdated } = require('../staleness');
 const { readBackoffState, recordBackoff429, clearBackoffState } = require('../last_good');
 
 const CHATGPT_SIGNIN_HINT = 'Outdated: sign in to ChatGPT / Codex again';
+const DEFAULT_CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
+const DEFAULT_OAUTH_TOKEN_URL = 'https://auth.openai.com/oauth/token';
+const DEFAULT_USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage';
+
+function extractJwtInfo(token) {
+  if (!token || typeof token !== 'string') return { expMs: null, clientId: null };
+  const parts = token.split('.');
+  if (parts.length !== 3) return { expMs: null, clientId: null };
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    const expMs = (typeof payload.exp === 'number' && Number.isFinite(payload.exp))
+      ? payload.exp * 1000
+      : null;
+    const clientId = (typeof payload.client_id === 'string' && payload.client_id)
+      ? payload.client_id
+      : null;
+    return { expMs, clientId };
+  } catch (_) {
+    return { expMs: null, clientId: null };
+  }
+}
 
 class ChatGPTSubscriptionProvider {
-  constructor(token) {
+  constructor(token, opts = {}) {
     this.token = token;
-    this.dedicatedCachePath = path.join(os.homedir(), '.config', 'UniversalAIQuota', 'chatgpt_cache.json');
-    this.backoffPath = path.join(os.homedir(), '.config', 'UniversalAIQuota', 'chatgpt_backoff.json');
+    this.authCandidatesOverride = Array.isArray(opts.authCandidates) ? opts.authCandidates : null;
+    this.oauthTokenUrl = opts.oauthTokenUrl || DEFAULT_OAUTH_TOKEN_URL;
+    this.usageUrl = opts.usageUrl || DEFAULT_USAGE_URL;
+    this.dedicatedCachePath = opts.dedicatedCachePath || path.join(os.homedir(), '.config', 'UniversalAIQuota', 'chatgpt_cache.json');
+    this.backoffPath = opts.backoffPath || path.join(os.homedir(), '.config', 'UniversalAIQuota', 'chatgpt_backoff.json');
   }
 
   getBackoffUntil() {
@@ -34,7 +59,7 @@ class ChatGPTSubscriptionProvider {
 
   getCredentials() {
     if (this.token) {
-      return { token: this.token, accountId: null };
+      return { token: this.token, accountId: null, refreshToken: null, authPath: null, rawAuth: null };
     }
 
     // 1. Check Codex / ChatGPT local storage (~/.codex/auth.json and Windows ChatGPT data dirs)
@@ -43,7 +68,7 @@ class ChatGPTSubscriptionProvider {
       const userProfile = process.env.USERPROFILE || home;
       const appData = process.env.APPDATA || path.join(userProfile, 'AppData', 'Roaming');
       const localApp = process.env.LOCALAPPDATA || path.join(userProfile, 'AppData', 'Local');
-      const authCandidates = [
+      const authCandidates = this.authCandidatesOverride || [
         path.join(home, '.codex', 'auth.json'),
         path.join(userProfile, '.codex', 'auth.json'),
         path.join(appData, 'ChatGPT', 'auth.json'),
@@ -57,8 +82,9 @@ class ChatGPTSubscriptionProvider {
             const parsed = JSON.parse(fs.readFileSync(codexAuthPath, 'utf8').replace(/^\uFEFF/, ''));
             const token = parsed?.tokens?.access_token || parsed?.accessToken || parsed?.access_token;
             const accountId = parsed?.tokens?.account_id || parsed?.accountId || null;
+            const refreshToken = parsed?.tokens?.refresh_token || parsed?.refresh_token || parsed?.refreshToken || null;
             if (token) {
-              return { token, accountId };
+              return { token, accountId, refreshToken, authPath: codexAuthPath, rawAuth: parsed };
             }
           } catch (_) {}
         }
@@ -70,16 +96,16 @@ class ChatGPTSubscriptionProvider {
                      process.env.CHATGPT_SESSION_TOKEN ||
                      process.env.OPENAI_SESSION_TOKEN;
     if (envToken) {
-      return { token: envToken, accountId: null };
+      return { token: envToken, accountId: null, refreshToken: null, authPath: null, rawAuth: null };
     }
 
     // 3. Fallback: Keychain
     const kcToken = this.getTokenFromKeychain();
     if (kcToken) {
-      return { token: kcToken, accountId: null };
+      return { token: kcToken, accountId: null, refreshToken: null, authPath: null, rawAuth: null };
     }
 
-    return { token: null, accountId: null };
+    return { token: null, accountId: null, refreshToken: null, authPath: null, rawAuth: null };
   }
 
   getTokenFromKeychain() {
@@ -214,6 +240,139 @@ class ChatGPTSubscriptionProvider {
     };
   }
 
+  refreshOAuthToken(creds) {
+    if (!creds || !creds.refreshToken || !creds.authPath) {
+      return Promise.resolve(null);
+    }
+    const { clientId } = extractJwtInfo(creds.token);
+    const payload = JSON.stringify({
+      grant_type: 'refresh_token',
+      refresh_token: creds.refreshToken,
+      client_id: clientId || DEFAULT_CODEX_CLIENT_ID
+    });
+
+    return new Promise((resolve) => {
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(this.oauthTokenUrl);
+      } catch (_) {
+        resolve(null);
+        return;
+      }
+      const lib = parsedUrl.protocol === 'http:' ? http : https;
+      const options = {
+        hostname: parsedUrl.hostname,
+        port: parsedUrl.port || (parsedUrl.protocol === 'http:' ? 80 : 443),
+        path: `${parsedUrl.pathname}${parsedUrl.search}`,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(payload),
+          'Accept': 'application/json'
+        },
+        timeout: 6000
+      };
+
+      const req = lib.request(options, (res) => {
+        let body = '';
+        res.on('data', chunk => body += chunk);
+        res.on('end', () => {
+          if (res.statusCode !== 200) {
+            resolve(null);
+            return;
+          }
+          try {
+            const resp = JSON.parse(body);
+            if (!resp || !resp.access_token) {
+              resolve(null);
+              return;
+            }
+            const nextAuth = JSON.parse(JSON.stringify(creds.rawAuth || {}));
+            if (nextAuth.tokens && typeof nextAuth.tokens === 'object') {
+              nextAuth.tokens.access_token = resp.access_token;
+              if (resp.id_token) nextAuth.tokens.id_token = resp.id_token;
+              if (resp.refresh_token) nextAuth.tokens.refresh_token = resp.refresh_token;
+            } else {
+              nextAuth.access_token = resp.access_token;
+              if (resp.refresh_token) nextAuth.refresh_token = resp.refresh_token;
+            }
+            nextAuth.last_refresh = new Date().toISOString();
+
+            const tmpPath = `${creds.authPath}.tmp-${process.pid}`;
+            try {
+              fs.writeFileSync(tmpPath, JSON.stringify(nextAuth, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+              fs.renameSync(tmpPath, creds.authPath);
+            } catch (_) {
+              try { fs.rmSync(tmpPath, { force: true }); } catch (_) {}
+            }
+
+            resolve({
+              token: resp.access_token,
+              accountId: creds.accountId || nextAuth?.tokens?.account_id || nextAuth?.accountId || null
+            });
+          } catch (_) {
+            resolve(null);
+          }
+        });
+      });
+
+      req.on('error', () => resolve(null));
+      req.on('timeout', () => {
+        req.destroy();
+        resolve(null);
+      });
+      req.write(payload);
+      req.end();
+    });
+  }
+
+  requestUsage(token, accountId) {
+    return new Promise((resolve) => {
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(this.usageUrl);
+      } catch (_) {
+        resolve({ statusCode: 0, headers: {}, body: '' });
+        return;
+      }
+      const lib = parsedUrl.protocol === 'http:' ? http : https;
+      const headers = {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`,
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Accept': 'application/json'
+      };
+
+      if (accountId) {
+        headers['ChatGPT-Account-ID'] = accountId;
+      }
+
+      const options = {
+        hostname: parsedUrl.hostname,
+        port: parsedUrl.port || (parsedUrl.protocol === 'http:' ? 80 : 443),
+        path: `${parsedUrl.pathname}${parsedUrl.search}`,
+        method: 'GET',
+        headers,
+        timeout: 4500
+      };
+
+      const req = lib.request(options, (res) => {
+        let body = '';
+        res.on('data', chunk => body += chunk);
+        res.on('end', () => {
+          resolve({ statusCode: res.statusCode || 0, headers: res.headers || {}, body });
+        });
+      });
+
+      req.on('error', () => resolve({ statusCode: 0, headers: {}, body: '' }));
+      req.on('timeout', () => {
+        req.destroy();
+        resolve({ statusCode: 0, headers: {}, body: '' });
+      });
+      req.end();
+    });
+  }
+
   async fetch() {
     // Check if we have a fresh cache (< 45s) to reduce polling overhead
     try {
@@ -229,68 +388,59 @@ class ChatGPTSubscriptionProvider {
       return this.fetchFromCache();
     }
 
-    const { token, accountId } = this.getCredentials();
+    const creds = this.getCredentials();
 
-    if (!token) {
+    if (!creds.token) {
       return this.fetchFromCache();
     }
 
-    return new Promise((resolve) => {
-      const headers = {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`,
-        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept': 'application/json'
-      };
+    let activeToken = creds.token;
+    let activeAccountId = creds.accountId;
+    let refreshed = false;
 
-      if (accountId) {
-        headers['ChatGPT-Account-ID'] = accountId;
+    if (creds.refreshToken && creds.authPath) {
+      const { expMs } = extractJwtInfo(activeToken);
+      if (expMs !== null && Date.now() >= (expMs - 60000)) {
+        const nextCreds = await this.refreshOAuthToken(creds);
+        refreshed = true;
+        if (nextCreds && nextCreds.token) {
+          activeToken = nextCreds.token;
+          activeAccountId = nextCreds.accountId;
+        }
       }
+    }
 
-      const options = {
-        hostname: 'chatgpt.com',
-        path: '/backend-api/wham/usage',
-        method: 'GET',
-        headers,
-        timeout: 4500
-      };
+    let res = await this.requestUsage(activeToken, activeAccountId);
 
-      const req = https.request(options, (res) => {
-        let body = '';
-        res.on('data', chunk => body += chunk);
-        res.on('end', () => {
-          if (res.statusCode === 429) {
-            const retryAfter = Number(res.headers && res.headers['retry-after']) || 0;
-            this.setBackoff(retryAfter);
-          }
-          if (res.statusCode === 200) {
-            try {
-              const data = JSON.parse(body);
-              this.clearBackoff();
-              // Save to dedicated cache
-              try {
-                const dir = path.dirname(this.dedicatedCachePath);
-                if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-                fs.writeFileSync(this.dedicatedCachePath, JSON.stringify({ timestamp: Date.now(), data }), 'utf8');
-              } catch (_) {}
+    if (res.statusCode === 401 && !refreshed && creds.refreshToken && creds.authPath) {
+      const nextCreds = await this.refreshOAuthToken(creds);
+      if (nextCreds && nextCreds.token) {
+        activeToken = nextCreds.token;
+        activeAccountId = nextCreds.accountId;
+        res = await this.requestUsage(activeToken, activeAccountId);
+      }
+    }
 
-              resolve(this.buildPayload(data, false));
-              return;
-            } catch (_) {}
-          }
+    if (res.statusCode === 429) {
+      const retryAfter = Number(res.headers && res.headers['retry-after']) || 0;
+      this.setBackoff(retryAfter);
+    }
 
-          // Fallback to cache or synthetic active session representation
-          resolve(this.fetchFromCache(token));
-        });
-      });
+    if (res.statusCode === 200) {
+      try {
+        const data = JSON.parse(res.body);
+        this.clearBackoff();
+        try {
+          const dir = path.dirname(this.dedicatedCachePath);
+          if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(this.dedicatedCachePath, JSON.stringify({ timestamp: Date.now(), data }), 'utf8');
+        } catch (_) {}
+        return this.buildPayload(data, false);
+      } catch (_) {}
+    }
 
-      req.on('error', () => resolve(this.fetchFromCache(token)));
-      req.on('timeout', () => {
-        req.destroy();
-        resolve(this.fetchFromCache(token));
-      });
-      req.end();
-    });
+    // Fallback to cache or synthetic active session representation
+    return this.fetchFromCache(activeToken);
   }
 
   fetchFromCache(activeToken = null) {

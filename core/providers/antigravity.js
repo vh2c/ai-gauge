@@ -324,7 +324,7 @@ class AntigravityProvider {
           cleanup();
           resolve(null);
         }
-      }, 8000);
+      }, 15000);
 
       const activeConnections = new Set();
       const tryConnect = async (port, isHttps) => {
@@ -332,7 +332,7 @@ class AntigravityProvider {
         if (resolved || activeConnections.has(key)) return;
         activeConnections.add(key);
 
-        for (let attempt = 0; attempt < 8 && !resolved; attempt++) {
+        for (let attempt = 0; attempt < 15 && !resolved; attempt++) {
           await new Promise(r => setTimeout(r, 350));
           if (resolved) return;
 
