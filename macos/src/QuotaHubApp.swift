@@ -2074,6 +2074,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     var hudHoverRevealUntil: Date = .distantPast
     var hudHideWorkItem: DispatchWorkItem?
     var isHudFadingOut: Bool = false
+    var isHudAnimatingIn: Bool = false
+    var hudAnimToken: Int = 0
     var hudRestFrame: NSRect?
     var hudMoveEndTimer: Timer?
     var isProgrammaticHudMove: Bool = false
@@ -2475,8 +2477,47 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         scheduleHudAutoHideCheck(delay: 2.6)
     }
 
+    private func screenForHudFrame(_ frame: NSRect) -> NSScreen? {
+        let center = NSPoint(x: frame.midX, y: frame.midY)
+        if let match = NSScreen.screens.first(where: { $0.frame.contains(center) }) {
+            return match
+        }
+        var best: NSScreen? = nil
+        var bestArea: CGFloat = 0
+        for s in NSScreen.screens {
+            let inter = s.frame.intersection(frame)
+            if !inter.isNull {
+                let area = inter.width * inter.height
+                if area > bestArea {
+                    bestArea = area
+                    best = s
+                }
+            }
+        }
+        return best ?? hudWindow?.screen ?? NSScreen.main ?? NSScreen.screens.first
+    }
+
+    private func clampedOnscreenHudFrame(for frame: NSRect) -> NSRect {
+        guard let screen = screenForHudFrame(frame) else { return frame }
+        let vf = screen.visibleFrame
+        var f = frame
+        if f.minX >= vf.maxX {
+            f.origin.x = vf.maxX - f.width - 12
+        } else if f.maxX <= vf.minX {
+            f.origin.x = vf.minX + 12
+        }
+        if f.minY >= vf.maxY {
+            f.origin.y = vf.maxY - f.height - 12
+        } else if f.maxY <= vf.minY {
+            f.origin.y = vf.minY + 12
+        }
+        f.origin.x = max(vf.minX, min(f.origin.x, max(vf.minX, vf.maxX - f.width)))
+        f.origin.y = max(vf.minY, min(f.origin.y, max(vf.minY, vf.maxY - f.height)))
+        return f
+    }
+
     private func offscreenHudFrame(for restFrame: NSRect) -> NSRect {
-        let screen = hudWindow?.screen ?? NSScreen.main
+        let screen = screenForHudFrame(restFrame)
         let sf = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let vf = screen?.visibleFrame ?? sf
         var off = restFrame
@@ -2493,25 +2534,46 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     private func showHudAnimated() {
         guard let panel = hudWindow else { return }
         let wasFadingOut = isHudFadingOut
+        let wasAnimatingIn = isHudAnimatingIn
+        let rawRest = hudRestFrame ?? panel.frame
+        let rest = clampedOnscreenHudFrame(for: rawRest)
+        hudRestFrame = rest
+
+        if wasAnimatingIn && panel.isVisible && !wasFadingOut {
+            return
+        }
+
+        hudAnimToken += 1
+        let token = hudAnimToken
         isHudFadingOut = false
-        let rest = hudRestFrame ?? panel.frame
-        if !panel.isVisible || wasFadingOut || panel.alphaValue < 0.99 {
+
+        if !panel.isVisible || wasFadingOut || panel.alphaValue < 0.99 || !panel.frame.equalTo(rest) {
+            isHudAnimatingIn = true
+            isProgrammaticHudMove = true
             if !panel.isVisible {
                 panel.setFrame(offscreenHudFrame(for: rest), display: false, animate: false)
                 panel.alphaValue = 0.0
-                panel.orderFront(nil)
             }
+            panel.orderFrontRegardless()
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.28
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 panel.animator().setFrame(rest, display: true)
                 panel.animator().alphaValue = 1.0
             }, completionHandler: { [weak self] in
-                self?.hudRestFrame = nil
+                guard let self = self, self.hudAnimToken == token else { return }
+                self.isHudAnimatingIn = false
+                self.hudRestFrame = nil
+                self.isProgrammaticHudMove = true
+                panel.setFrame(rest, display: true, animate: false)
+                panel.alphaValue = 1.0
+                self.isProgrammaticHudMove = false
             })
         } else {
+            isHudAnimatingIn = false
+            isProgrammaticHudMove = false
             hudRestFrame = nil
-            panel.orderFront(nil)
+            panel.orderFrontRegardless()
         }
     }
 
@@ -2521,9 +2583,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             return
         }
         if isHudFadingOut { return }
-        isHudFadingOut = true
-        let rest = panel.frame
+        hudAnimToken += 1
+        let token = hudAnimToken
+        let rawRest = (isHudAnimatingIn ? hudRestFrame : nil) ?? panel.frame
+        let rest = clampedOnscreenHudFrame(for: rawRest)
         hudRestFrame = rest
+        isHudAnimatingIn = false
+        isHudFadingOut = true
+        isProgrammaticHudMove = true
         let offFrame = offscreenHudFrame(for: rest)
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.24
@@ -2531,12 +2598,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             panel.animator().setFrame(offFrame, display: true)
             panel.animator().alphaValue = 0.0
         }, completionHandler: { [weak self] in
-            guard let self = self else { return }
-            guard self.isHudFadingOut else { return }
+            guard let self = self, self.hudAnimToken == token else { return }
             self.isHudFadingOut = false
             panel.orderOut(nil)
             panel.setFrame(rest, display: false, animate: false)
             panel.alphaValue = 1.0
+            self.isProgrammaticHudMove = false
             if showPeekAfter && self.currentMode == .hud {
                 self.showHudPeekHandle()
             }
@@ -2554,11 +2621,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
             hideHudPeekHandle()
             return
         }
-        let screen = hudWindow?.screen ?? NSScreen.main
+        let rawHudFrame = hudRestFrame ?? hudWindow?.frame ?? NSRect(x: 0, y: 0, width: 114, height: 240)
+        let screen = screenForHudFrame(rawHudFrame)
         guard let screen = screen else { return }
         let sf = screen.frame
         let vf = screen.visibleFrame
-        let hudFrame = hudRestFrame ?? hudWindow?.frame ?? NSRect(x: vf.maxX - 134, y: vf.midY - 120, width: 114, height: 240)
+        let hudFrame = (hudRestFrame != nil || hudWindow != nil)
+            ? clampedOnscreenHudFrame(for: rawHudFrame)
+            : NSRect(x: vf.maxX - 134, y: vf.midY - 120, width: 114, height: 240)
 
         let peekW: CGFloat
         let peekH: CGFloat
@@ -2621,14 +2691,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         peekPanel.contentView = peekView
         if !peekPanel.isVisible {
             peekPanel.alphaValue = 0.0
-            peekPanel.orderFront(nil)
+            peekPanel.orderFrontRegardless()
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.20
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 peekPanel.animator().alphaValue = 1.0
             })
         } else {
-            peekPanel.orderFront(nil)
+            peekPanel.orderFrontRegardless()
         }
     }
 
@@ -2808,7 +2878,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
               win === hudWindow,
               currentMode == .hud,
               !isProgrammaticHudMove,
-              !isHudFadingOut else { return }
+              !isHudFadingOut,
+              !isHudAnimatingIn else { return }
         hudMoveEndTimer?.invalidate()
         hudMoveEndTimer = Timer.scheduledTimer(withTimeInterval: 0.14, repeats: false) { [weak self] _ in
             self?.handleHudDragEnded()
@@ -2816,7 +2887,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
     }
 
     private func handleHudDragEnded() {
-        guard currentMode == .hud, let panel = hudWindow, panel.isVisible, !isHudFadingOut else { return }
+        guard currentMode == .hud, let panel = hudWindow, panel.isVisible, !isHudFadingOut, !isHudAnimatingIn else { return }
         if NSEvent.pressedMouseButtons != 0 {
             hudMoveEndTimer?.invalidate()
             hudMoveEndTimer = Timer.scheduledTimer(withTimeInterval: 0.14, repeats: false) { [weak self] _ in
@@ -2961,10 +3032,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
         
         guard let panel = hudWindow else { return }
         
-        let currentFrame = panel.frame
-        let newX: CGFloat
-        let newY: CGFloat
+        let baseFrame = clampedOnscreenHudFrame(for: hudRestFrame ?? panel.frame)
+        let targetFrame: NSRect
         if isFirstLaunch {
+            let newX: CGFloat
+            let newY: CGFloat
             if let screen = NSScreen.main {
                 let screenFrame = screen.visibleFrame
                 newX = screenFrame.maxX - hudW - 20
@@ -2974,14 +3046,34 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFiel
                 newY = 100
             }
             isFirstLaunch = false
+            targetFrame = NSRect(x: newX, y: newY, width: hudW, height: hudH)
         } else {
-            newX = currentFrame.origin.x
-            newY = currentFrame.origin.y + (currentFrame.height - hudH)
+            let newX = baseFrame.origin.x
+            let newY = baseFrame.origin.y + (baseFrame.height - hudH)
+            targetFrame = clampedOnscreenHudFrame(for: NSRect(x: newX, y: newY, width: hudW, height: hudH))
         }
         
-        isProgrammaticHudMove = true
-        panel.setFrame(NSRect(x: newX, y: newY, width: hudW, height: hudH), display: true, animate: false)
-        isProgrammaticHudMove = false
+        if isHudAnimatingIn || isHudFadingOut {
+            hudRestFrame = targetFrame
+            if panel.frame.size != targetFrame.size {
+                hudAnimToken += 1
+                isHudAnimatingIn = false
+                isHudFadingOut = false
+                isProgrammaticHudMove = true
+                panel.setFrame(targetFrame, display: true, animate: false)
+                panel.alphaValue = 1.0
+                isProgrammaticHudMove = false
+            }
+        } else if !panel.isVisible {
+            hudRestFrame = targetFrame
+            isProgrammaticHudMove = true
+            panel.setFrame(targetFrame, display: false, animate: false)
+            isProgrammaticHudMove = false
+        } else {
+            isProgrammaticHudMove = true
+            panel.setFrame(targetFrame, display: true, animate: false)
+            isProgrammaticHudMove = false
+        }
         
         let container = HudContainerView(frame: NSRect(x: 0, y: 0, width: hudW, height: hudH))
         container.delegate = self
